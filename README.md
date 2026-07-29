@@ -77,9 +77,9 @@ release 和 archive 按不可变内容缓存 30 天，raw 的分支引用 300 �
 ## 部署
 
 ```bash
-yarn install
+npm ci
 # 编辑 wrangler.toml 设置 ALLOWED_REPOS
-yarn build            # 校验构建
+npm run build         # 校验构建
 npx wrangler deploy
 ```
 
@@ -90,8 +90,8 @@ npx wrangler deploy
 ## 开发
 
 ```bash
-yarn test    # node:test，零额外依赖
-yarn dev
+npm test     # node:test，零额外依赖
+npm run dev
 ```
 
 `test/proxy.test.js` 测 URL 解析与白名单匹配；`test/handler.test.js` 通过 mock
@@ -110,11 +110,16 @@ GitHub 又换了资源落点域名（历史上从 `objects.githubusercontent.com
 `release-assets.githubusercontent.com`）。错误信息里带了新主机名，
 把它加进 `src/index.js` 的 `REDIRECT_HOSTS` 即可。
 
+**Cloudflare 构建报 `YN0028: The lockfile would have been modified by this install`。**
+仓库里出现了 `yarn.lock`。构建环境按锁文件挑包管理器，看到它就用镜像自带的 Yarn 4 并以
+immutable 模式安装，而 Yarn 1 生成的 v1 锁文件必然先被 migrate 改写，于是失败。
+删掉 `yarn.lock`，只提交 `package-lock.json`（`.gitignore` 已经把前者挡住）。
+
 **`wrangler` 报 WASM out of memory。** 3.6x 内置的 undici 在 node ≥ 26 上无法初始化，
 本项目已锁定 `wrangler@^4`。
 
 **`wrangler dev` 报 `SegmentedTable::InitializeTable`。** workerd 要预留约 1 TB 虚拟地址
-空间，在设了 `ulimit -v` 的容器里起不来（空闲内存再多也没用）。这种环境用 `yarn test` 验证，
+空间，在设了 `ulimit -v` 的容器里起不来（空闲内存再多也没用）。这种环境用 `npm test` 验证，
 它不依赖 workerd。
 
 ## License

@@ -214,3 +214,5 @@ dist
 # .pnp.*
 
 # End of https://www.toptal.com/developers/gitignore/api/yarn
+# 只用 npm，锁文件是 package-lock.json —— yarn.lock 会让 Cloudflare 构建改用 Yarn 4 并失败
+yarn.lock

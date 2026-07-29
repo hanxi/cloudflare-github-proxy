@@ -4,7 +4,8 @@ This file provides guidance to AI when working with code in this repository.
 
 ## 命令
 
-`yarn` 不在 PATH（`package.json` 的 scripts 是 yarn 风格但请用 npm 调用）：
+包管理器统一用 npm（锁文件是 `package-lock.json`，**不要**再生成 `yarn.lock` ——
+Cloudflare 构建环境按锁文件挑包管理器，见下文陷阱）：
 
 ```bash
 npm test                                              # 全部测试（67 个）
@@ -61,6 +62,13 @@ Worker 的是 `https:/github.com/...`（单斜杠）。`parseTarget` 用正则�
   `default-src 'none'; sandbox` 正是阻止 `/proxy/.../evil.html` 在代理域名下变成存储型 XSS 的东西
 - `authorization` 默认删除既是安全要求也是功能修复（见上文 Azure 签名 URL）
 - 带 `authorization`/`cookie` 的请求必须跳过缓存，否则私有内容会落到公共 cache key 上跨用户泄露
+
+**仓库里只能有 `package-lock.json` 一个锁文件。** Cloudflare Workers Builds 按锁文件推断包
+管理器：只要看到 `yarn.lock` 就用构建镜像自带的 Yarn 4，而本地是用 Yarn 1（classic）生成的
+v1 格式锁文件，Yarn 4 会先 migrate 再以 immutable 模式校验，必然报
+`YN0028: The lockfile would have been modified by this install, which is explicitly forbidden`
+而构建失败。所以别提交 `yarn.lock`；依赖变动后跑 `npm install` 并提交
+`package-lock.json`。
 
 ## 测试
 
