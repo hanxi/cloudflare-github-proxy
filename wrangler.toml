@@ -20,6 +20,12 @@ FORWARD_AUTHORIZATION = "false"
 # /rate_limit、/meta、/zen 不受此开关影响，始终放行。
 ALLOW_API_NON_REPO = "false"
 
+# 是否放行 issue/PR 附件（github.com/user-attachments/assets/<uuid>）。
+# 默认开启：渲染 issue 正文里的图片是主要用途之一，且这些资源本来就匿名可访问、
+# uuid 不可枚举。但要清楚它的路径不含 owner/repo，放行的是全站附件而非白名单内的，
+# 想严格收紧就设 false。
+ALLOW_USER_ATTACHMENTS = "true"
+
 # 边缘缓存
 CACHE_ENABLED = "true"
 # 超过此大小的响应跳过缓存。50 MiB 是三个硬限制叠加后的取值：

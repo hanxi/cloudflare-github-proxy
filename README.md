@@ -38,14 +38,15 @@ git clone https://你的域名/https://github.com/cli/cli.git
 
 改 `wrangler.toml` 的 `[vars]`，或在 Cloudflare 面板的 Variables 里改（无需重新部署）。
 
-| 变量                    | 默认       | 说明                                         |
-| ----------------------- | ---------- | -------------------------------------------- |
-| `ALLOWED_REPOS`         | `""`       | 仓库白名单，逗号分隔。**留空 = 允许全部**    |
-| `FORWARD_AUTHORIZATION` | `false`    | 是否转发访客的 `Authorization`（见下）       |
-| `ALLOW_API_NON_REPO`    | `false`    | 是否放行 `api.github.com` 上不绑定仓库的路径 |
-| `CACHE_ENABLED`         | `true`     | 边缘缓存开关                                 |
-| `CACHE_MAX_BYTES`       | `52428800` | 超过 50 MiB 的响应不写缓存                   |
-| `CACHE_API_RESPONSES`   | `false`    | `api.github.com` 的响应是否进缓存            |
+| 变量                     | 默认       | 说明                                         |
+| ------------------------ | ---------- | -------------------------------------------- |
+| `ALLOWED_REPOS`          | `""`       | 仓库白名单，逗号分隔。**留空 = 允许全部**    |
+| `FORWARD_AUTHORIZATION`  | `false`    | 是否转发访客的 `Authorization`（见下）       |
+| `ALLOW_API_NON_REPO`     | `false`    | 是否放行 `api.github.com` 上不绑定仓库的路径 |
+| `ALLOW_USER_ATTACHMENTS` | `true`     | 是否放行 issue/PR 附件（见下）               |
+| `CACHE_ENABLED`          | `true`     | 边缘缓存开关                                 |
+| `CACHE_MAX_BYTES`        | `52428800` | 超过 50 MiB 的响应不写缓存                   |
+| `CACHE_API_RESPONSES`    | `false`    | `api.github.com` 的响应是否进缓存            |
 
 ### `ALLOWED_REPOS`
 
@@ -60,6 +61,32 @@ ALLOWED_REPOS = "hanxi/*, cli/cli"
 白名单生效后，`api.github.com` 上不绑定仓库的路径（`/users/x`、`/search/code`）默认**被拒绝** ——
 否则它们会让代理变成通用 API 中继，白名单被整体绕过。`/rate_limit`、`/meta`、`/zen`
 始终放行，其余用 `ALLOW_API_NON_REPO=true` 放开。
+
+### `ALLOW_USER_ATTACHMENTS`
+
+issue / PR 正文里上传的图片和视频有两种 URL 形态：
+
+```
+https://github.com/{owner}/{repo}/assets/{userId}/{uuid}        旧形态，含 owner/repo
+https://github.com/user-attachments/assets/{uuid}               2023 年底起的新形态
+```
+
+**旧形态**照常受 `ALLOWED_REPOS` 约束。**新形态的路径里不含 owner/repo**（uuid 全局寻址），
+和 release 落点一样无法归属到仓库，所以只能用这个开关整体控制 —— 开启意味着放行的是
+GitHub 全站附件，不是白名单内那些。默认开启，因为渲染 issue 图片是主要用途之一，且这些
+资源本来就匿名可访问、uuid 不可枚举。要严格收紧就设 `false`。
+
+两种形态最终都 302 到 `github-production-user-asset-<hash>.s3.amazonaws.com`，
+AWS 签名只有 300 秒有效期，因此附件按不可变内容缓存 30 天。
+
+改写 Markdown 里的附件地址时注意**主机名不能省**：
+
+```js
+// ✅
+const GITHUB_PROXY = 'https://你的域名/github.com'
+// ❌ 会得到 /user-attachments/...，解析不出目标主机，返回 MISSING_HOST
+const GITHUB_PROXY = 'https://你的域名'
+```
 
 ### ⚠️ `FORWARD_AUTHORIZATION`
 
@@ -77,7 +104,7 @@ ALLOWED_REPOS = "hanxi/*, cli/cli"
 非 GET、带凭据、git 协商、`api.github.com`（默认）、非 200、chunked 响应和超过
 `CACHE_MAX_BYTES` 的都不缓存。
 
-release 和 archive 按不可变内容缓存 30 天，raw 的分支引用 300 秒。
+release、archive 和 issue 附件按不可变内容缓存 30 天，raw 的分支引用 300 秒。
 
 出错时 `x-proxy-error` 头和响应体都会带上错误码（如 `REPO_NOT_ALLOWED`、`HOST_NOT_ALLOWED`）。
 
@@ -112,10 +139,16 @@ Cloudflare 边缘会把 URL 里连续的斜杠合并成一个（baseline normali
 代码对两种形态都做了处理，`test/proxy.test.js` 有等价性测试守着 ——
 改动 `parseTarget` 后务必跑一遍。
 
-**release 下载报 `REDIRECT_OFF_ALLOWLIST`。**
+**release 下载或附件报 `REDIRECT_OFF_ALLOWLIST`。**
 GitHub 又换了资源落点域名（历史上从 `objects.githubusercontent.com` 换到过
-`release-assets.githubusercontent.com`）。错误信息里带了新主机名，
-把它加进 `src/index.js` 的 `REDIRECT_HOSTS` 即可。
+`release-assets.githubusercontent.com`）。错误信息里带了新主机名，把它加进
+`src/index.js` 的 `REDIRECT_HOSTS`；若新主机名里含可变哈希，加一条锚定了
+`^` 和 `$` 的正则到 `REDIRECT_HOST_PATTERNS`（少了 `$` 就等于 `endsWith`，会被
+`...attacker.io` 这类后缀伪造绕过）。
+
+**issue 图片 400 `MISSING_HOST`。**
+改写 URL 时把 `https://github.com` 整段替换成了裸域名，得到 `/user-attachments/...`，
+解析不出目标主机。代理前缀要写成 `https://你的域名/github.com`。
 
 **Cloudflare 构建报 `YN0028: The lockfile would have been modified by this install`。**
 仓库里出现了 `yarn.lock`。构建环境按锁文件挑包管理器，看到它就用镜像自带的 Yarn 4 并以

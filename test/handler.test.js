@@ -177,6 +177,115 @@ describe('访问控制', () => {
   })
 })
 
+// ------------------------------------------------------------------ issue 附件
+
+describe('issue/PR 附件', () => {
+  /** 真实链路：github.com 302 到带 AWS 签名的 S3，签名 5 分钟过期 */
+  function stubAttachment(prefix) {
+    routes.push([
+      prefix,
+      () =>
+        new Response(null, {
+          status: 302,
+          headers: {
+            location:
+              'https://github-production-user-asset-6210df.s3.amazonaws.com/1/2.png' +
+              '?X-Amz-Signature=deadbeef&X-Amz-Expires=300',
+          },
+        }),
+    ])
+    routes.push([
+      'https://github-production-user-asset-6210df.s3.amazonaws.com/',
+      () =>
+        new Response('PNG', {
+          status: 200,
+          headers: { 'content-length': '3', 'content-type': 'image/png' },
+        }),
+    ])
+  }
+
+  test('新形态默认放行，且内部跟随到 S3 落点', async () => {
+    // 落点子域名带可变哈希，Set.has() 匹配不到，靠 REDIRECT_HOST_PATTERNS
+    stubAttachment('https://github.com/user-attachments/')
+    const res = await run(get('https://github.com/user-attachments/assets/2cf4f67e-2e40-435b'))
+    assert.equal(res.status, 200)
+    assert.equal(await res.text(), 'PNG')
+    assert.match(calls[1].url, /github-production-user-asset-6210df\.s3\.amazonaws\.com/)
+  })
+
+  test('旧形态带 owner/repo，仍受白名单约束', async () => {
+    stubAttachment('https://github.com/cli/cli/assets/')
+    const ok = await run(get('https://github.com/cli/cli/assets/1502855/04f7ee72'))
+    assert.equal(ok.status, 200)
+
+    // 白名单是 cli/*，别人的仓库照样拒 —— 开关只管不绑定仓库的新形态
+    const denied = await run(get('https://github.com/torvalds/linux/assets/1/abc'))
+    assert.equal(denied.status, 403)
+    assert.equal(denied.headers.get('x-proxy-error'), 'REPO_NOT_ALLOWED')
+  })
+
+  test('ALLOW_USER_ATTACHMENTS=false 时拒绝新形态', async () => {
+    const res = await run(
+      get('https://github.com/user-attachments/assets/2cf4f67e'),
+      env({ ALLOW_USER_ATTACHMENTS: 'false' })
+    )
+    assert.equal(res.status, 403)
+    assert.equal(res.headers.get('x-proxy-error'), 'ATTACHMENTS_NOT_ALLOWED')
+    assert.equal(calls.length, 0)
+  })
+
+  test('关闭开关后不能靠 ALLOW_API_NON_REPO 绕开', async () => {
+    // 两者都走 NO_REPO，共用一个分支就会互相放行
+    const res = await run(
+      get('https://github.com/user-attachments/assets/2cf4f67e'),
+      env({ ALLOW_USER_ATTACHMENTS: 'false', ALLOW_API_NON_REPO: 'true' })
+    )
+    assert.equal(res.status, 403)
+    assert.equal(res.headers.get('x-proxy-error'), 'ATTACHMENTS_NOT_ALLOWED')
+  })
+
+  test('关闭开关后不能靠白名单写假仓库名绕开', async () => {
+    const res = await run(
+      get('https://github.com/user-attachments/assets/2cf4f67e'),
+      env({ ALLOW_USER_ATTACHMENTS: 'false', ALLOWED_REPOS: 'user-attachments/assets' })
+    )
+    assert.equal(res.status, 403)
+    assert.equal(calls.length, 0)
+  })
+
+  test('S3 落点只认锚定的完整主机名', async () => {
+    // 少个 $ 锚点就会放过 ...s3.amazonaws.com.attacker.io
+    routes.push([
+      'https://github.com/user-attachments/',
+      () =>
+        new Response(null, {
+          status: 302,
+          headers: {
+            location:
+              'https://github-production-user-asset-6210df.s3.amazonaws.com.attacker.io/x.png',
+          },
+        }),
+    ])
+    const res = await run(get('https://github.com/user-attachments/assets/2cf4f67e'))
+    assert.equal(res.status, 502)
+    assert.equal(res.headers.get('x-proxy-error'), 'REDIRECT_OFF_ALLOWLIST')
+    assert.match(await res.text(), /attacker\.io/)
+  })
+
+  test('附件按 immutable 长缓存 —— S3 签名只有 300 秒', async () => {
+    stubAttachment('https://github.com/user-attachments/')
+    const res = await run(get('https://github.com/user-attachments/assets/2cf4f67e'))
+    assert.match(res.headers.get('cache-control'), /immutable/)
+  })
+
+  test('raw 上的 /assets/ 目录不算附件，不给 immutable', async () => {
+    // 那是仓库里的普通目录，跟着分支变
+    routes.push(['https://raw.githubusercontent.com/', () => new Response('x', { status: 200 })])
+    const res = await run(get('https://raw.githubusercontent.com/cli/cli/trunk/assets/logo.png'))
+    assert.doesNotMatch(res.headers.get('cache-control'), /immutable/)
+  })
+})
+
 // ------------------------------------------------------------------ method
 
 describe('method 限制', () => {

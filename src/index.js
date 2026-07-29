@@ -67,8 +67,22 @@ const REDIRECT_HOSTS = new Set([
   'github.com',
 ])
 
+/**
+ * 落点主机名里带可变哈希、只能用正则匹配的情况。
+ *
+ * issue/PR 附件（/user-attachments/assets/<uuid> 与旧的 /{owner}/{repo}/assets/...）
+ * 最终都 302 到 github-production-user-asset-<hash>.s3.amazonaws.com，子域名里那段
+ * 哈希会随 GitHub 环境变，写死进 Set 早晚失效。
+ *
+ * 正则必须同时锚定 ^ 和 $ —— 少了 $ 就会放过
+ * github-production-user-asset-a.s3.amazonaws.com.attacker.io，
+ * 那和被明令禁止的 endsWith 匹配是同一个漏洞。
+ */
+const REDIRECT_HOST_PATTERNS = [/^github-production-user-asset-[0-9a-f]+\.s3\.amazonaws\.com$/]
+
 function isRedirectTargetAllowed(hostname) {
-  return DIRECT_HOSTS.has(hostname) || REDIRECT_HOSTS.has(hostname)
+  if (DIRECT_HOSTS.has(hostname) || REDIRECT_HOSTS.has(hostname)) return true
+  return REDIRECT_HOST_PATTERNS.some((re) => re.test(hostname))
 }
 
 // ---------------------------------------------------------------- 请求头清理
@@ -156,6 +170,7 @@ function readConfig(env = {}) {
     allowedRepos: parseRepoPatterns(env.ALLOWED_REPOS),
     forwardAuthorization: parseBool(env.FORWARD_AUTHORIZATION, false),
     allowApiNonRepo: parseBool(env.ALLOW_API_NON_REPO, false),
+    allowUserAttachments: parseBool(env.ALLOW_USER_ATTACHMENTS, true),
     cacheEnabled: parseBool(env.CACHE_ENABLED, true),
     cacheApiResponses: parseBool(env.CACHE_API_RESPONSES, false),
     cacheMaxBytes: Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : 50 * 1024 * 1024,
@@ -229,9 +244,15 @@ export function extractRepo(hostname, pathname) {
 
   switch (hostname) {
     // github.com/{owner}/{repo}/releases/download/... | /archive/... | /{repo}.git/info/refs
+    case 'github.com':
+      // /user-attachments/assets/<uuid> 是 issue/PR 里上传的图片和视频，uuid 全局
+      // 唯一、路径不含 owner/repo。不特判会被当成仓库 "user-attachments/assets" ——
+      // 那是个假仓库名，白名单里写上它就能绕过 ALLOW_USER_ATTACHMENTS 开关。
+      if (seg[0] === 'user-attachments') return NO_REPO
+      return seg.length >= 2 ? `${seg[0]}/${stripGit(seg[1])}` : null
+
     // codeload.github.com/{owner}/{repo}/tar.gz/refs/tags/v1
     // raw.githubusercontent.com/{owner}/{repo}/{ref}/{path...}
-    case 'github.com':
     case 'codeload.github.com':
     case 'raw.githubusercontent.com':
       return seg.length >= 2 ? `${seg[0]}/${stripGit(seg[1])}` : null
@@ -301,6 +322,11 @@ function applyCacheControl(headers, target) {
     /\/releases\/download\//.test(p) ||
     target.hostname === 'codeload.github.com' ||
     /\/archive\//.test(p) ||
+    // issue/PR 附件按 uuid 寻址，内容永不变。这里的长缓存比 release 更要紧 ——
+    // S3 签名只有 X-Amz-Expires=300，缓存一失效就得重新回源换签名。
+    // 限定 github.com：raw 上的 /assets/ 是仓库里的目录，跟着分支变。
+    (target.hostname === 'github.com' &&
+      /^\/(?:user-attachments\/assets|[^/]+\/[^/]+\/assets)\//.test(p)) ||
     // raw + 40 位 commit SHA：内容永不变
     (target.hostname === 'raw.githubusercontent.com' && /^\/[^/]+\/[^/]+\/[0-9a-f]{40}\//i.test(p))
 
@@ -493,6 +519,11 @@ function preflight(request) {
 /** api.github.com 上不绑定仓库的路径：只读、无滥用价值的少数几个放行 */
 const SAFE_NON_REPO_PATHS = new Set(['rate_limit', 'meta', 'zen'])
 
+/** issue/PR 附件。新形态全局寻址，旧形态虽带 owner/repo 但落点相同 */
+function isUserAttachment(target) {
+  return target.hostname === 'github.com' && target.pathname.startsWith('/user-attachments/')
+}
+
 function checkAccess(target, cfg) {
   if (!DIRECT_HOSTS.has(target.hostname)) {
     if (REDIRECT_HOSTS.has(target.hostname)) {
@@ -503,6 +534,17 @@ function checkAccess(target, cfg) {
       )
     }
     return deny(403, 'HOST_NOT_ALLOWED', target.hostname)
+  }
+
+  // 必须在 NO_REPO 分支之前：附件路径不绑定仓库，归属只能靠开关而不是白名单，
+  // 否则会被 ALLOW_API_NON_REPO（那是给 api.github.com 用的）顺带放行
+  if (isUserAttachment(target)) {
+    if (cfg.allowUserAttachments) return null
+    return deny(
+      403,
+      'ATTACHMENTS_NOT_ALLOWED',
+      'issue 附件路径不绑定仓库，如需放行请设置 ALLOW_USER_ATTACHMENTS=true'
+    )
   }
 
   const repo = extractRepo(target.hostname, target.pathname)

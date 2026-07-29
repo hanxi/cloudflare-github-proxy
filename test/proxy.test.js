@@ -99,6 +99,14 @@ describe('extractRepo', () => {
     assert.equal(extractRepo('api.github.com', '/search/code'), NO_REPO)
   })
 
+  test('issue 附件返回 NO_REPO 而不是假仓库名', () => {
+    // 不特判会得到 "user-attachments/assets" —— 一个能被写进白名单
+    // 从而绕过 ALLOW_USER_ATTACHMENTS 开关的假仓库
+    assert.equal(extractRepo('github.com', '/user-attachments/assets/2cf4f67e-2e40-435b'), NO_REPO)
+    // 旧形态确实带 owner/repo，照常校验
+    assert.equal(extractRepo('github.com', '/cli/cli/assets/1502855/04f7ee72-eb58'), 'cli/cli')
+  })
+
   test('gist 退化到 owner 粒度', () => {
     // 第二段是 gist id 不是仓库名，只能按 owner 校验
     assert.equal(extractRepo('gist.githubusercontent.com', '/hanxi/abc123/raw/f.txt'), 'hanxi/*')

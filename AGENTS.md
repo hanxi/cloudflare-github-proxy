@@ -8,7 +8,7 @@ This file provides guidance to AI when working with code in this repository.
 Cloudflare 构建环境按锁文件挑包管理器，见下文陷阱）：
 
 ```bash
-npm test                                              # 全部测试（69 个）
+npm test                                              # 全部测试（78 个）
 node --test test/proxy.test.js                         # 单个文件
 node --test --test-name-pattern '折叠斜杠' 'test/**/*.test.js'   # 单个用例
 npm run build                                          # wrangler deploy --dry-run，校验构建与 vars 绑定
@@ -38,7 +38,17 @@ npx wrangler deploy                                    # 部署
 —— 把它放进 `DIRECT_HOSTS` 等于让整个白名单失效。
 
 **主机匹配只用 `Set.has()`，绝不用 `endsWith`。** `endsWith('github.com')` 会放过
-`evil-github.com`。
+`evil-github.com`。唯一的例外是 `REDIRECT_HOST_PATTERNS`：issue 附件落点
+`github-production-user-asset-<hash>.s3.amazonaws.com` 的子域名带可变哈希，只能用正则。
+那些正则**必须同时锚定 `^` 和 `$`** —— 少了 `$` 就会放过
+`...s3.amazonaws.com.attacker.io`，和 `endsWith` 是同一个漏洞。
+
+**issue 附件有两种形态，只有旧的那种能走白名单。** `/{owner}/{repo}/assets/{userId}/{uuid}`
+可以正常提取仓库；2023 年底起的 `/user-attachments/assets/{uuid}` 不含 owner/repo，
+`extractRepo` 对它返回 `NO_REPO`（不能返回 `user-attachments/assets` —— 那是个假仓库名，
+写进白名单就能绕过开关），由 `ALLOW_USER_ATTACHMENTS` 单独控制。这个判断在 `checkAccess`
+里必须排在 `NO_REPO` 分支**之前**，否则会被 `ALLOW_API_NON_REPO`（那是给 api.github.com
+用的）顺带放行。
 
 **`redirect: 'manual'` + 手写 `fetchFollowing` 是刻意的，别改回 `'follow'`。**
 follow 会把 `Authorization` 跨主机转发（CF 文档明确警告），而 release 落点是 Azure 签名 URL，
