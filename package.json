@@ -1,20 +1,20 @@
 {
-  "name": "cloudflare-hanxi-proxy",
+  "name": "cloudflare-github-proxy",
   "private": true,
-  "description": "",
+  "description": "限制在白名单仓库内的 GitHub 加速代理，支持 release / raw / archive 与 git clone",
   "version": "1.0.0",
+  "type": "module",
   "author": "hanxi <im.hanxi@gmail.com>",
   "dependencies": {},
   "devDependencies": {
     "prettier": "^2.4.1",
-    "webpack": "^5.65.0",
-    "webpack-cli": "^4.9.1",
-    "wrangler": "^3.36.0"
+    "wrangler": "^4"
   },
   "scripts": {
     "format": "prettier --write '**/*.{js,css,json,md}'",
-    "build": "webpack",
-    "dev": "wrangler dev src/index.js --env dev"
+    "build": "wrangler deploy --dry-run",
+    "dev": "wrangler dev",
+    "test": "node --test 'test/**/*.test.js'"
   },
   "license": "MIT",
   "main": "src/index.js"

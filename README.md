@@ -1,14 +1,122 @@
 # cloudflare-github-proxy
 
-![deploy](https://github.com/hanxi/cloudflare-github-proxy/actions/workflows/deploy.yaml/badge.svg)
+跑在 Cloudflare Workers 上的 GitHub 加速代理，**只代理白名单内的仓库**。
+支持 release、raw、archive、`git clone` 和 `api.github.com`，带边缘缓存和 CORS。
 
 [![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/hanxi/cloudflare-github-proxy)
 
-## Deploy
+## 用法
 
-1. click the "Deploy With Workers" button
-2. follow the instructions to fork and deploy
-3. update routes as you requirement
+在原地址前面加上 `https://你的域名/proxy/`，协议可以省略：
 
-[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/hanxi/cloudflare-github-proxy)
+```bash
+# release / raw / archive / API
+/proxy/https://github.com/cli/cli/releases/download/v2.62.0/gh_2.62.0_linux_amd64.tar.gz
+/proxy/https://raw.githubusercontent.com/cli/cli/trunk/README.md
+/proxy/github.com/cli/cli/archive/refs/heads/trunk.tar.gz
+/proxy/https://api.github.com/repos/cli/cli/releases/latest
 
+git clone https://你的域名/proxy/https://github.com/cli/cli.git
+```
+
+支持 `github.com`、`raw.githubusercontent.com`、`codeload.github.com`、`api.github.com`
+和 gist。只读：`GET`/`HEAD` 正常代理，`POST` 仅放行 `git-upload-pack`（clone/fetch 协商），
+`PUT`/`PATCH`/`DELETE` 和 `git push` 一律 405 —— 公开代理不应成为写通道。
+
+> release 文件实际存放在 `release-assets.githubusercontent.com`，这类主机**不能直接请求**：
+> 它们的路径里不含 `owner/repo`，无法校验白名单。请从
+> `github.com/<owner>/<repo>/releases/download/...` 进入，Worker 会在内部跟随 302。
+
+## 配置
+
+改 `wrangler.toml` 的 `[vars]`，或在 Cloudflare 面板的 Variables 里改（无需重新部署）。
+
+| 变量                    | 默认       | 说明                                         |
+| ----------------------- | ---------- | -------------------------------------------- |
+| `ALLOWED_REPOS`         | `""`       | 仓库白名单，逗号分隔。**留空 = 允许全部**    |
+| `FORWARD_AUTHORIZATION` | `false`    | 是否转发访客的 `Authorization`（见下）       |
+| `ALLOW_API_NON_REPO`    | `false`    | 是否放行 `api.github.com` 上不绑定仓库的路径 |
+| `CACHE_ENABLED`         | `true`     | 边缘缓存开关                                 |
+| `CACHE_MAX_BYTES`       | `52428800` | 超过 50 MiB 的响应不写缓存                   |
+| `CACHE_API_RESPONSES`   | `false`    | `api.github.com` 的响应是否进缓存            |
+
+### `ALLOWED_REPOS`
+
+```toml
+ALLOWED_REPOS = "hanxi/*, cli/cli"
+```
+
+`owner/repo` 精确匹配，`owner/*` 或 `owner` 匹配该 owner 全部仓库，`*` 全放行，
+留空不做限制。大小写不敏感。Gist 只能按 owner 粒度校验（URL 第二段是 gist id
+不是仓库名），所以放行 Gist 要写 `owner/*`。
+
+白名单生效后，`api.github.com` 上不绑定仓库的路径（`/users/x`、`/search/code`）默认**被拒绝** ——
+否则它们会让代理变成通用 API 中继，白名单被整体绕过。`/rate_limit`、`/meta`、`/zen`
+始终放行，其余用 `ALLOW_API_NON_REPO=true` 放开。
+
+### ⚠️ `FORWARD_AUTHORIZATION`
+
+默认关闭。**一个公开代理转发凭据 = 现成的钓鱼收割器** —— 访客把 PAT 发给一个长得像你的
+域名，token 就没了。开启后已做三重约束：只发给上述主机、跨主机跳转时丢弃、带凭据的请求
+完全跳过缓存（否则私有内容会落到公共 cache key 上跨用户泄露）。
+
+要代理私有仓库，更稳的做法是不接受访客 token，改由你自己注入
+`wrangler secret put GITHUB_TOKEN`。注意 `[vars]` 是明文写在仓库里的，**PAT 绝不能写进
+`wrangler.toml`**。
+
+## 缓存
+
+响应头 `x-proxy-cache` 表明状态：`HIT` 命中 / `MISS` 已回源 / `BYPASS` 不参与缓存。
+非 GET、带凭据、git 协商、`api.github.com`（默认）、非 200、chunked 响应和超过
+`CACHE_MAX_BYTES` 的都不缓存。
+
+release 和 archive 按不可变内容缓存 30 天，raw 的分支引用 300 秒。
+
+出错时 `x-proxy-error` 头和响应体都会带上错误码（如 `REPO_NOT_ALLOWED`、`HOST_NOT_ALLOWED`）。
+
+## 部署
+
+```bash
+yarn install
+# 编辑 wrangler.toml 设置 ALLOWED_REPOS
+yarn build            # 校验构建
+npx wrangler deploy
+```
+
+**生产建议绑定自定义域**：只有在 zone 上才能配 WAF Rate Limiting，
+否则这个代理会被当成免费 CDN 刷爆日请求配额（免费版 10 万/天）。
+解开 `wrangler.toml` 里 `routes` 的注释即可。
+
+## 开发
+
+```bash
+yarn test    # node:test，零额外依赖
+yarn dev
+```
+
+`test/proxy.test.js` 测 URL 解析与白名单匹配；`test/handler.test.js` 通过 mock
+`fetch` 和 `caches` 驱动完整 handler，覆盖访问控制、请求头清理、重定向跟随和缓存。
+
+## 排错
+
+**部署后 400，但本地 `wrangler dev` 正常。**
+Cloudflare 边缘会把 URL 里连续的斜杠合并成一个（baseline normalization，不可关闭），
+线上到达 Worker 的是 `https:/github.com/...`（单斜杠），本地不折叠。
+代码对两种形态都做了处理，`test/proxy.test.js` 有等价性测试守着 ——
+改动 `parseTarget` 后务必跑一遍。
+
+**release 下载报 `REDIRECT_OFF_ALLOWLIST`。**
+GitHub 又换了资源落点域名（历史上从 `objects.githubusercontent.com` 换到过
+`release-assets.githubusercontent.com`）。错误信息里带了新主机名，
+把它加进 `src/index.js` 的 `REDIRECT_HOSTS` 即可。
+
+**`wrangler` 报 WASM out of memory。** 3.6x 内置的 undici 在 node ≥ 26 上无法初始化，
+本项目已锁定 `wrangler@^4`。
+
+**`wrangler dev` 报 `SegmentedTable::InitializeTable`。** workerd 要预留约 1 TB 虚拟地址
+空间，在设了 `ulimit -v` 的容器里起不来（空闲内存再多也没用）。这种环境用 `yarn test` 验证，
+它不依赖 workerd。
+
+## License
+
+MIT
