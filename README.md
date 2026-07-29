@@ -115,6 +115,12 @@ GitHub 又换了资源落点域名（历史上从 `objects.githubusercontent.com
 immutable 模式安装，而 Yarn 1 生成的 v1 锁文件必然先被 migrate 改写，于是失败。
 删掉 `yarn.lock`，只提交 `package-lock.json`（`.gitignore` 已经把前者挡住）。
 
+**Cloudflare 构建报 `This package doesn't seem to be present in your lockfile`。**
+依赖安装已经是 npm，但仪表盘里的 build / deploy command 还写着 `yarn`。Yarn 4 在没有
+`yarn.lock` 的目录里跑任何命令都会先做一次 resolution 从而报这个错。去
+Workers & Pages → 项目 → Settings → Build 把命令改成 `npm run build`
+和 `npx wrangler deploy`。
+
 **`wrangler` 报 WASM out of memory。** 3.6x 内置的 undici 在 node ≥ 26 上无法初始化，
 本项目已锁定 `wrangler@^4`。
 
