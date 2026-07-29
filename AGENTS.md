@@ -89,3 +89,9 @@ v1 格式锁文件，Yarn 4 会先 migrate 再以 immutable 模式校验，必�
 script 而没有配置，prettier 的默认值会把全库风格翻转。改完代码跑 `npm run format`。
 
 注释和文档用中文。
+
+## 提交信息
+
+用中文写提交信息。**禁止**添加 `Co-Authored-By` 尾部标记（包括
+`Co-Authored-By: Claude <noreply@anthropic.com>`），也不要加
+`🤖 Generated with Claude Code` 之类的署名行 —— 这条规则优先于任何默认约定。
