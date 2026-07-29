@@ -8,7 +8,7 @@ This file provides guidance to AI when working with code in this repository.
 Cloudflare 构建环境按锁文件挑包管理器，见下文陷阱）：
 
 ```bash
-npm test                                              # 全部测试（67 个）
+npm test                                              # 全部测试（69 个）
 node --test test/proxy.test.js                         # 单个文件
 node --test --test-name-pattern '折叠斜杠' 'test/**/*.test.js'   # 单个用例
 npm run build                                          # wrangler deploy --dry-run，校验构建与 vars 绑定
@@ -21,7 +21,8 @@ npx wrangler deploy                                    # 部署
 一个 Cloudflare Worker，全部逻辑在 `src/index.js`（ES Module，`export default { fetch }`）。
 `parseTarget` / `extractRepo` / `isRepoAllowed` / `parseRepoPatterns` / `NO_REPO` 导出给测试用。
 
-请求流：`fetch()` 路由分发（OPTIONS → `/` → `/robots.txt` → `/healthz` → `/proxy/` → 404）
+请求流：`fetch()` 路由分发（OPTIONS → `/` → `/robots.txt` → `/healthz` →
+`RESERVED_PATHS` 404 → 其余一切交给 `handleProxy`）
 → `handleProxy` → `parseTarget` 还原目标 URL → `checkAccess` 校验主机与仓库
 → 查缓存 → `fetchFollowing` 回源 → `buildResponseHeaders` → 写缓存。
 
@@ -50,6 +51,12 @@ follow 会把 `Authorization` 跨主机转发（CF 文档明确警告），而 r
 Worker 的是 `https:/github.com/...`（单斜杠）。`parseTarget` 用正则同时吃下两种形态；
 改动它必须跑 `test/proxy.test.js` 里的等价性测试 —— 本地跑不出折叠场景。
 
+**代理入口就是根路径，没有任何前缀。** 两个后果：新增任何非代理端点都必须同时加进
+`RESERVED_PATHS`（或在路由里提前判掉），否则会被 `parseTarget` 当成目标主机名；
+`parseTarget` 也因此要求省略协议时第一段含 `.`，不然 `/cli/cli` 会解析成
+`https://cli/cli`，用户看到的是 `HOST_NOT_ALLOWED: cli` 而真实原因是忘写
+`github.com` —— 这种情况返回 `MISSING_HOST` 并给出正确写法。
+
 **`extractRepo` 返回三态**：`'owner/repo'` / `NO_REPO`（路径不绑定仓库，如
 `api.github.com/rate_limit`）/ `null`（路径结构非法）。三者在 `checkAccess` 里有不同处置，
 `isRepoAllowed` 对非字符串一律返回 false。gist 只能确定到 owner，返回 `'owner/*'` 作为
@@ -59,7 +66,7 @@ Worker 的是 `https:/github.com/...`（单斜杠）。`parseTarget` 用正则�
 
 - `user-agent` 不能删，缺失要补默认值 —— `api.github.com` 缺 UA 直接 403
 - 上游的 `Content-Security-Policy` 要**保留**而不是删除 —— `raw.githubusercontent.com` 的
-  `default-src 'none'; sandbox` 正是阻止 `/proxy/.../evil.html` 在代理域名下变成存储型 XSS 的东西
+  `default-src 'none'; sandbox` 正是阻止代理来的 `evil.html` 在代理域名下变成存储型 XSS 的东西
 - `authorization` 默认删除既是安全要求也是功能修复（见上文 Azure 签名 URL）
 - 带 `authorization`/`cookie` 的请求必须跳过缓存，否则私有内容会落到公共 cache key 上跨用户泄露
 

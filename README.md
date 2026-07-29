@@ -7,17 +7,20 @@
 
 ## 用法
 
-在原地址前面加上 `https://你的域名/proxy/`，协议可以省略：
+在原地址前面加上 `https://你的域名/`，协议可以省略：
 
 ```bash
 # release / raw / archive / API
-/proxy/https://github.com/cli/cli/releases/download/v2.62.0/gh_2.62.0_linux_amd64.tar.gz
-/proxy/https://raw.githubusercontent.com/cli/cli/trunk/README.md
-/proxy/github.com/cli/cli/archive/refs/heads/trunk.tar.gz
-/proxy/https://api.github.com/repos/cli/cli/releases/latest
+https://你的域名/https://github.com/cli/cli/releases/download/v2.62.0/gh_2.62.0_linux_amd64.tar.gz
+https://你的域名/https://raw.githubusercontent.com/cli/cli/trunk/README.md
+https://你的域名/github.com/cli/cli/archive/refs/heads/trunk.tar.gz
+https://你的域名/https://api.github.com/repos/cli/cli/releases/latest
 
-git clone https://你的域名/proxy/https://github.com/cli/cli.git
+git clone https://你的域名/https://github.com/cli/cli.git
 ```
+
+`https://` 可以省，**主机名不能省** —— `/cli/cli` 无法判断你指的是
+`github.com/cli/cli` 还是别的主机，会返回 `MISSING_HOST` 而不是猜。
 
 支持 `github.com`、`raw.githubusercontent.com`、`codeload.github.com`、`api.github.com`
 和 gist。只读：`GET`/`HEAD` 正常代理，`POST` 仅放行 `git-upload-pack`（clone/fetch 协商），
@@ -26,6 +29,10 @@ git clone https://你的域名/proxy/https://github.com/cli/cli.git
 > release 文件实际存放在 `release-assets.githubusercontent.com`，这类主机**不能直接请求**：
 > 它们的路径里不含 `owner/repo`，无法校验白名单。请从
 > `github.com/<owner>/<repo>/releases/download/...` 进入，Worker 会在内部跟随 302。
+
+根路径就是代理入口，所以有一小组路径被保留、不当作目标：`/`（说明页）、
+`/robots.txt`、`/healthz`，以及浏览器会自动请求的 `/favicon.ico`、`/.well-known/*`
+等（一律 404）。GitHub 侧没有这些路径的代理需求。
 
 ## 配置
 

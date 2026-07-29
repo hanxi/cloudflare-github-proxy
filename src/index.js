@@ -1,13 +1,32 @@
 /**
  * cloudflare-github-proxy
  *
- * 把 /proxy/<完整 GitHub URL> 转发到 GitHub，并把可访问范围限制在白名单仓库内。
+ * 把 /<完整 GitHub URL> 转发到 GitHub，并把可访问范围限制在白名单仓库内。
  * 支持 release / raw / archive 下载、git clone/fetch、api.github.com。
  */
 
-const PREFIX = '/proxy/'
 const DEFAULT_UA = 'cloudflare-github-proxy'
 const MAX_REDIRECTS = 5
+
+/**
+ * 不当作代理目标的保留路径。
+ *
+ * 根路径本身就是代理入口，浏览器和爬虫的自动请求会全部落进 handleProxy ——
+ * /favicon.ico 含点，会被解析成 hostname=favicon.ico 然后拿到一个语义莫名的
+ * HOST_NOT_ALLOWED。这里提前拦成 404。
+ *
+ * 注意这只是让错误码准确：请求已经进到 Worker，请求配额照扣。要真拦在 Worker
+ * 之前只能靠 zone 上的 WAF / Rate Limiting 规则。
+ */
+const RESERVED_PATHS = new Set([
+  '/favicon.ico',
+  '/apple-touch-icon.png',
+  '/apple-touch-icon-precomposed.png',
+  '/sitemap.xml',
+  '/ads.txt',
+  '/security.txt',
+  '/manifest.json',
+])
 
 // ---------------------------------------------------------------- 主机白名单
 
@@ -146,7 +165,7 @@ function readConfig(env = {}) {
 // ---------------------------------------------------------------- URL 解析
 
 /**
- * 从 /proxy/<rest> 还原目标 URL。
+ * 从 /<rest> 还原目标 URL。
  *
  * 用 href 切片而不是读 pathname：query string 会自动跟着走（不会像旧实现那样丢掉），
  * 也绕开了 pathname 的二次编解码。
@@ -159,13 +178,14 @@ function readConfig(env = {}) {
  */
 export function parseTarget(requestUrl) {
   const url = new URL(requestUrl)
-  if (!url.pathname.startsWith(PREFIX)) return { code: 'NOT_PROXY_PATH' }
 
-  let rest = url.href.slice(url.origin.length + PREFIX.length)
-  if (!rest || rest === '/') return { code: 'EMPTY_TARGET' }
+  // +1 是开头那个 '/'
+  let rest = url.href.slice(url.origin.length + 1)
+  if (!rest) return { code: 'EMPTY_TARGET' }
 
+  const hadScheme = /^https?:\/+/i.test(rest)
   rest = rest.replace(/^(https?):\/+/i, '$1://')
-  if (!/^https?:\/\//i.test(rest)) rest = 'https://' + rest.replace(/^\/+/, '')
+  if (!hadScheme) rest = 'https://' + rest.replace(/^\/+/, '')
 
   let target
   try {
@@ -175,6 +195,14 @@ export function parseTarget(requestUrl) {
   }
 
   if (!target.hostname) return { code: 'BAD_TARGET_URL' }
+  // 省略协议时第一段必须是主机名。没有这一条，/cli/cli 会被解析成 https://cli/cli，
+  // 用户拿到的是 "HOST_NOT_ALLOWED: cli" —— 真实原因是他忘了写 github.com。
+  if (!hadScheme && !target.hostname.includes('.')) {
+    return {
+      code: 'MISSING_HOST',
+      detail: `目标 URL 要以主机名开头，如 github.com/<owner>/<repo>/...（当前解析出 "${target.hostname}"）`,
+    }
+  }
   // 防凭据走私
   if (target.username || target.password) return { code: 'CREDENTIALS_IN_URL' }
   // 防打回自己造成递归
@@ -300,7 +328,7 @@ function buildResponseHeaders(upstream, target) {
 
   headers.set('x-content-type-options', 'nosniff')
   // CSP 要保留而不是删除：raw.githubusercontent.com 返回的 default-src 'none'; sandbox
-  // 正是阻止 /proxy/.../evil.html 在代理域名下变成存储型 XSS 的东西。上游没给才补。
+  // 正是阻止代理来的 evil.html 在代理域名下变成存储型 XSS 的东西。上游没给才补。
   if (!headers.has('content-security-policy')) {
     headers.set('content-security-policy', "default-src 'none'; sandbox")
   }
@@ -386,13 +414,13 @@ async function fetchFollowing(target, init) {
  * 拿它当 key 永远不会命中。
  *
  * 整个目标 URL 用 encodeURIComponent 塞进单个路径段，避免 ?/#/% 造成歧义；
- * 顺带把 /proxy/github.com/x 和 /proxy/https://github.com/x 归并到同一条缓存。
+ * 顺带把 /github.com/x 和 /https://github.com/x 归并到同一条缓存。
  */
 function buildCacheKey(requestUrl, target, range) {
   const key = new URL(requestUrl)
   key.search = ''
   key.hash = ''
-  key.pathname = PREFIX + encodeURIComponent(target.href)
+  key.pathname = '/' + encodeURIComponent(target.href)
 
   const headers = new Headers()
   // 带 range 时 Cache API 能从整份缓存对象里合成 206
@@ -425,18 +453,18 @@ function homepage(request) {
   h2{font-size:1.05rem;margin-top:2rem}
 </style>
 <h1>GitHub Proxy</h1>
-<p class="sub">在地址前面加上 <code>${origin}${PREFIX}</code> 即可。</p>
+<p class="sub">在地址前面加上 <code>${origin}/</code> 即可。</p>
 
 <h2>用法</h2>
-<pre>${origin}${PREFIX}https://github.com/cli/cli/releases/download/v2.62.0/gh_2.62.0_linux_amd64.tar.gz
-${origin}${PREFIX}https://raw.githubusercontent.com/cli/cli/trunk/README.md
-${origin}${PREFIX}https://github.com/cli/cli/archive/refs/heads/trunk.tar.gz
-${origin}${PREFIX}https://api.github.com/repos/cli/cli/releases/latest</pre>
+<pre>${origin}/https://github.com/cli/cli/releases/download/v2.62.0/gh_2.62.0_linux_amd64.tar.gz
+${origin}/https://raw.githubusercontent.com/cli/cli/trunk/README.md
+${origin}/https://github.com/cli/cli/archive/refs/heads/trunk.tar.gz
+${origin}/https://api.github.com/repos/cli/cli/releases/latest</pre>
 
 <h2>git clone</h2>
-<pre>git clone ${origin}${PREFIX}https://github.com/cli/cli.git</pre>
+<pre>git clone ${origin}/https://github.com/cli/cli.git</pre>
 
-<p class="sub">协议可以省略：<code>${origin}${PREFIX}github.com/cli/cli</code><br>
+<p class="sub">协议可以省略，但主机名不能省：<code>${origin}/github.com/cli/cli</code><br>
 仅代理白名单内的仓库，只支持读取（GET/HEAD/POST 限 git 协商）。</p>
 </html>
 `
@@ -526,7 +554,7 @@ async function handleProxy(request, cfg, ctx) {
 
   const parsed = parseTarget(request.url)
   if (parsed.code) {
-    return deny(400, parsed.code)
+    return deny(400, parsed.code, parsed.detail)
   }
   const { target } = parsed
 
@@ -619,11 +647,13 @@ export default {
           headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
         })
       }
-      if (pathname.startsWith(PREFIX)) {
-        return await handleProxy(request, readConfig(env), ctx)
+      // 保留路径必须在 handleProxy 之前判掉：根路径就是代理入口，
+      // 否则 /favicon.ico、/.well-known/... 会被当成目标主机名去解析
+      if (RESERVED_PATHS.has(pathname) || pathname.startsWith('/.well-known/')) {
+        return deny(404, 'NOT_FOUND', pathname)
       }
 
-      return deny(404, 'NOT_FOUND', `请使用 ${PREFIX}<GitHub URL>`)
+      return await handleProxy(request, readConfig(env), ctx)
     } catch (err) {
       // 兜住未捕获异常，否则访客会看到 CF 的 1101 错误页
       return deny(502, 'INTERNAL_ERROR', err && err.message)

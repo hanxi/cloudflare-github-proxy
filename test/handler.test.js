@@ -56,7 +56,7 @@ beforeEach(() => {
 })
 
 const env = (over = {}) => ({ ALLOWED_REPOS: 'cli/*', ...over })
-const get = (rest, init) => new Request(`${PROXY}/proxy/${rest}`, init)
+const get = (rest, init) => new Request(`${PROXY}/${rest}`, init)
 const run = (request, e = env()) => worker.fetch(request, e, ctx())
 
 // ------------------------------------------------------------------ 路由
@@ -66,29 +66,38 @@ describe('路由', () => {
     const res = await run(new Request(`${PROXY}/`))
     assert.equal(res.status, 200)
     const html = await res.text()
-    assert.match(html, /gh\.example\.com\/proxy\//)
+    assert.match(html, /gh\.example\.com\/https:\/\/github\.com/)
     assert.match(res.headers.get('content-type'), /text\/html/)
   })
 
-  test('robots.txt 禁止抓取', async () => {
-    const res = await run(new Request(`${PROXY}/robots.txt`))
-    assert.match(await res.text(), /Disallow: \//)
-  })
-
-  test('healthz', async () => {
+  test('robots.txt 与 healthz 不被当成代理目标', async () => {
+    const robots = await run(new Request(`${PROXY}/robots.txt`))
+    assert.match(await robots.text(), /Disallow: \//)
     assert.equal((await run(new Request(`${PROXY}/healthz`))).status, 200)
+    assert.equal(calls.length, 0)
   })
 
-  test('未知路径 404', async () => {
-    const res = await run(new Request(`${PROXY}/nope`))
-    assert.equal(res.status, 404)
-    assert.equal(res.headers.get('x-proxy-error'), 'NOT_FOUND')
+  test('保留路径 404，不去解析成目标主机', async () => {
+    // 无前缀入口下 /favicon.ico 会被解析成 hostname=favicon.ico，
+    // 拿到语义莫名的 HOST_NOT_ALLOWED；这些浏览器自动请求要提前拦掉
+    for (const p of ['/favicon.ico', '/sitemap.xml', '/.well-known/acme-challenge/x']) {
+      const res = await run(new Request(`${PROXY}${p}`))
+      assert.equal(res.status, 404, p)
+      assert.equal(res.headers.get('x-proxy-error'), 'NOT_FOUND', p)
+    }
+    assert.equal(calls.length, 0)
+  })
+
+  test('缺主机名的路径报 MISSING_HOST 而不是含糊的 403', async () => {
+    const res = await run(new Request(`${PROXY}/cli/cli`))
+    assert.equal(res.status, 400)
+    assert.equal(res.headers.get('x-proxy-error'), 'MISSING_HOST')
+    assert.match(await res.text(), /github\.com/, '错误信息要告诉用户正确写法')
+    assert.equal(calls.length, 0)
   })
 
   test('OPTIONS 本地应答预检，不打上游', async () => {
-    const res = await run(
-      new Request(`${PROXY}/proxy/https://github.com/cli/cli`, { method: 'OPTIONS' })
-    )
+    const res = await run(new Request(`${PROXY}/https://github.com/cli/cli`, { method: 'OPTIONS' }))
     assert.equal(res.status, 204)
     assert.equal(res.headers.get('access-control-allow-origin'), '*')
     assert.equal(calls.length, 0)
@@ -103,6 +112,15 @@ describe('访问控制', () => {
     const res = await run(get('https://raw.githubusercontent.com/cli/cli/trunk/README.md'))
     assert.equal(res.status, 200)
     assert.equal(await res.text(), '# hi')
+  })
+
+  test('线上折叠斜杠形态走完整流程 —— 这是真实到达 Worker 的样子', async () => {
+    // CF 边缘把 /https://github.com/... 折叠成 /https:/github.com/...，不可关闭。
+    // 纯函数层有等价性测试，但整条链（含 cache key）也得跑得通。
+    routes.push(['https://raw.githubusercontent.com/', () => new Response('# hi', { status: 200 })])
+    const res = await run(get('https:/raw.githubusercontent.com/cli/cli/trunk/README.md'))
+    assert.equal(res.status, 200)
+    assert.equal(calls[0].url, 'https://raw.githubusercontent.com/cli/cli/trunk/README.md')
   })
 
   test('白名单外的仓库 403，且完全不打上游', async () => {

@@ -10,7 +10,7 @@ import {
 } from '../src/index.js'
 
 const PROXY = 'https://gh.example.com'
-const at = (rest) => parseTarget(`${PROXY}/proxy/${rest}`)
+const at = (rest) => parseTarget(`${PROXY}/${rest}`)
 
 describe('parseTarget', () => {
   test('线上折叠斜杠与本地双斜杠产出同一个目标', () => {
@@ -51,15 +51,24 @@ describe('parseTarget', () => {
   })
 
   test('拒绝指向自身造成递归', () => {
-    assert.equal(at('https://gh.example.com/proxy/https://github.com/a/b').code, 'SELF_REFERENCE')
+    assert.equal(at('https://gh.example.com/https://github.com/a/b').code, 'SELF_REFERENCE')
   })
 
   test('拒绝空目标', () => {
-    assert.equal(parseTarget(`${PROXY}/proxy/`).code, 'EMPTY_TARGET')
+    assert.equal(parseTarget(`${PROXY}/`).code, 'EMPTY_TARGET')
   })
 
-  test('非代理路径不处理', () => {
-    assert.equal(parseTarget(`${PROXY}/other`).code, 'NOT_PROXY_PATH')
+  test('省略协议时主机名不能省 —— 否则报错会指向错误的原因', () => {
+    // /cli/cli 会被解析成 https://cli/cli，真实原因是用户忘了写 github.com；
+    // 不拦下来他看到的是莫名的 HOST_NOT_ALLOWED: cli
+    assert.equal(at('cli/cli').code, 'MISSING_HOST')
+    assert.equal(at('nope').code, 'MISSING_HOST')
+    // 写了协议就按用户的意图解析，交给主机白名单去拒
+    assert.equal(at('https://cli/cli').target.hostname, 'cli')
+  })
+
+  test('入口多余的斜杠被吃掉 —— 线上 CF 会把 // 折叠成 /', () => {
+    assert.equal(at('/github.com/cli/cli').target.href, 'https://github.com/cli/cli')
   })
 })
 
