@@ -7,7 +7,7 @@ compatibility_date = "2024-12-13"
 [vars]
 # 仓库白名单：逗号分隔，支持 owner/* 和 * 通配，大小写不敏感。
 # 留空 = 允许全部仓库。例："hanxi/*, cli/cli"
-ALLOWED_REPOS = ""
+ALLOWED_REPOS = "birdstudy-nj/*, charce526/*, deerwan/*, fanliu-yi/*, fly818/*, hanxi/*, Lirenjun11/*, mimusic-org/*, moonbai/*, NeoHeee/*, snakeJohn/*, songloft-org/*"
 
 # 是否把访客的 Authorization 头转发给 GitHub。默认关闭：
 #   1. 一个公开代理转发凭据 = 现成的钓鱼收割器；
