@@ -38,15 +38,20 @@ git clone https://你的域名/https://github.com/cli/cli.git
 
 改 `wrangler.toml` 的 `[vars]`，或在 Cloudflare 面板的 Variables 里改（无需重新部署）。
 
-| 变量                     | 默认       | 说明                                         |
-| ------------------------ | ---------- | -------------------------------------------- |
-| `ALLOWED_REPOS`          | `""`       | 仓库白名单，逗号分隔。**留空 = 允许全部**    |
-| `FORWARD_AUTHORIZATION`  | `false`    | 是否转发访客的 `Authorization`（见下）       |
-| `ALLOW_API_NON_REPO`     | `false`    | 是否放行 `api.github.com` 上不绑定仓库的路径 |
-| `ALLOW_USER_ATTACHMENTS` | `true`     | 是否放行 issue/PR 附件（见下）               |
-| `CACHE_ENABLED`          | `true`     | 边缘缓存开关                                 |
-| `CACHE_MAX_BYTES`        | `52428800` | 超过 50 MiB 的响应不写缓存                   |
-| `CACHE_API_RESPONSES`    | `false`    | `api.github.com` 的响应是否进缓存            |
+| 变量                        | 默认       | 说明                                                        |
+| --------------------------- | ---------- | ----------------------------------------------------------- |
+| `ALLOWED_REPOS`             | `""`       | 仓库白名单，逗号分隔。**留空 = 允许全部**                   |
+| `FORWARD_AUTHORIZATION`     | `false`    | 是否转发访客的 `Authorization`（全部主机，见下）            |
+| `FORWARD_AUTHORIZATION_API` | `false`    | 是否转发访客的 `Authorization`（仅 `api.github.com`，见下） |
+| `ALLOW_API_NON_REPO`        | `false`    | 是否放行 `api.github.com` 上不绑定仓库的路径                |
+| `ALLOW_USER_ATTACHMENTS`    | `true`     | 是否放行 issue/PR 附件（见下）                              |
+| `CACHE_ENABLED`             | `true`     | 边缘缓存开关                                                |
+| `CACHE_MAX_BYTES`           | `52428800` | 超过 50 MiB 的响应不写缓存                                  |
+| `CACHE_API_RESPONSES`       | `false`    | `api.github.com` 的响应是否进缓存                           |
+
+`GITHUB_TOKEN` 不在这张表里——它是 secret（`wrangler secret put GITHUB_TOKEN`），不能写进
+`wrangler.toml` 的 `[vars]`（那是明文进 git）。配置后会给 `api.github.com` 的匿名请求兜底提额度，
+见下面 `GITHUB_TOKEN` 小节。
 
 ### `ALLOWED_REPOS`
 
@@ -91,12 +96,41 @@ const GITHUB_PROXY = 'https://你的域名'
 ### ⚠️ `FORWARD_AUTHORIZATION`
 
 默认关闭。**一个公开代理转发凭据 = 现成的钓鱼收割器** —— 访客把 PAT 发给一个长得像你的
-域名，token 就没了。开启后已做三重约束：只发给上述主机、跨主机跳转时丢弃、带凭据的请求
-完全跳过缓存（否则私有内容会落到公共 cache key 上跨用户泄露）。
+域名，token 就没了。开启后对**所有主机**（github.com/raw/codeload/api）生效，已做三重约束：
+只发给上述主机、跨主机跳转时丢弃、带凭据的请求完全跳过缓存（否则私有内容会落到公共 cache
+key 上跨用户泄露）。
+
+只是想给 `api.github.com` 单独开一个转发口子（比如某个下游服务要用自己的 PAT 访问私有
+仓库的 REST API），不需要打开这个全局开关，见下面 `FORWARD_AUTHORIZATION_API`。
+
+### `FORWARD_AUTHORIZATION_API`
+
+只影响 `api.github.com`，不受 `FORWARD_AUTHORIZATION` 控制，`github.com`/`raw`/`codeload`
+这些高频匿名路径完全不涉及。默认关闭。
+
+适用场景：这个代理是公开、免登录的加速代理，但有些下游服务（比如自建的插件市场/更新检查
+客户端）需要用自己的 GitHub PAT 访问私有仓库的 REST API（`api.github.com/repos/...`）。
+开启后，访客/下游服务自带的 `Authorization` 头会被转发给 `api.github.com`，其余主机依然
+匿名。风险面比 `FORWARD_AUTHORIZATION` 小得多，但本质上还是"公开代理转发凭据"，开启前同样
+要清楚：任何往这个代理的 `api.github.com` 路径发 `Authorization` 头的人，token 都会被转发。
+
+私有仓库还要记得把 `owner/repo` 加进 `ALLOWED_REPOS`——token 不会绕过白名单。
 
 要代理私有仓库，更稳的做法是不接受访客 token，改由你自己注入
 `wrangler secret put GITHUB_TOKEN`。注意 `[vars]` 是明文写在仓库里的，**PAT 绝不能写进
 `wrangler.toml`**。
+
+### `GITHUB_TOKEN`（secret）
+
+```bash
+npx wrangler secret put GITHUB_TOKEN
+```
+
+配置后，`api.github.com` 的匿名请求会自动带上这个 token 兜底提额度（未认证 60 次/小时 →
+认证后 5000 次/小时），`github.com`/`raw`/`codeload` 不受影响。只在访客没有自带
+`Authorization`（或 `FORWARD_AUTHORIZATION_API` 未开）时才会用上——访客自己的凭据始终优先，
+不会被这个 token 覆盖。这是解决"公开代理所有人共享 60 次/小时匿名限额"最推荐的做法：这个
+token 只你自己知道，永远不会出现在返回给访客的响应里。
 
 ## 缓存
 

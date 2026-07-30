@@ -374,6 +374,103 @@ describe('请求头清理', () => {
   })
 })
 
+// ------------------------------------------------------------------ GITHUB_TOKEN / FORWARD_AUTHORIZATION_API
+
+describe('GITHUB_TOKEN 服务端注入与 FORWARD_AUTHORIZATION_API', () => {
+  test('配置 GITHUB_TOKEN 后，api.github.com 的匿名请求自动带上', async () => {
+    routes.push(['https://api.github.com/', () => new Response('{}', { status: 200 })])
+    await run(get('https://api.github.com/repos/cli/cli'), env({ GITHUB_TOKEN: 'srv-tok' }))
+    assert.equal(calls[0].headers.get('authorization'), 'Bearer srv-tok')
+  })
+
+  test('GITHUB_TOKEN 不影响其他主机', async () => {
+    routes.push(['https://raw.githubusercontent.com/', () => new Response('x', { status: 200 })])
+    await run(
+      get('https://raw.githubusercontent.com/cli/cli/trunk/README.md'),
+      env({ GITHUB_TOKEN: 'srv-tok' })
+    )
+    assert.equal(calls[0].headers.get('authorization'), null)
+  })
+
+  test('FORWARD_AUTHORIZATION_API=false 时访客自带的 Authorization 被拒，落回服务端 token', async () => {
+    routes.push(['https://api.github.com/', () => new Response('{}', { status: 200 })])
+    await run(
+      get('https://api.github.com/repos/cli/cli', { headers: { authorization: 'Bearer visitor' } }),
+      env({ GITHUB_TOKEN: 'srv-tok', FORWARD_AUTHORIZATION_API: 'false' })
+    )
+    assert.equal(calls[0].headers.get('authorization'), 'Bearer srv-tok')
+  })
+
+  test('FORWARD_AUTHORIZATION_API=true 时访客自带的 token 优先于服务端 token', async () => {
+    routes.push(['https://api.github.com/', () => new Response('{}', { status: 200 })])
+    await run(
+      get('https://api.github.com/repos/cli/cli', { headers: { authorization: 'Bearer visitor' } }),
+      env({ GITHUB_TOKEN: 'srv-tok', FORWARD_AUTHORIZATION_API: 'true' })
+    )
+    assert.equal(calls[0].headers.get('authorization'), 'Bearer visitor')
+  })
+
+  test('FORWARD_AUTHORIZATION_API=true 不影响 github.com/raw/codeload', async () => {
+    routes.push(['https://raw.githubusercontent.com/', () => new Response('x', { status: 200 })])
+    await run(
+      get('https://raw.githubusercontent.com/cli/cli/trunk/README.md', {
+        headers: { authorization: 'Bearer visitor' },
+      }),
+      env({ FORWARD_AUTHORIZATION_API: 'true' })
+    )
+    assert.equal(calls[0].headers.get('authorization'), null)
+  })
+
+  test('跨主机跳转时服务端注入的 token 同样被丢弃', async () => {
+    routes.push([
+      'https://api.github.com/repos/cli/cli/releases/assets/',
+      () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: 'https://release-assets.githubusercontent.com/a/b?sig=abc' },
+        }),
+    ])
+    routes.push([
+      'https://release-assets.githubusercontent.com/',
+      () => new Response('BIN', { status: 200, headers: { 'content-length': '3' } }),
+    ])
+    await run(
+      get('https://api.github.com/repos/cli/cli/releases/assets/1'),
+      env({ GITHUB_TOKEN: 'srv-tok' })
+    )
+    assert.equal(calls[0].headers.get('authorization'), 'Bearer srv-tok', '第一跳应带服务端 token')
+    assert.equal(calls[1].headers.get('authorization'), null, '跨主机后必须丢弃')
+  })
+
+  test('缓存判定：服务端 token 不算"带凭据"，CACHE_API_RESPONSES=true 时仍可缓存', async () => {
+    routes.push([
+      'https://api.github.com/',
+      () => new Response('{}', { status: 200, headers: { 'content-length': '2' } }),
+    ])
+    const res = await run(
+      get('https://api.github.com/repos/cli/cli'),
+      env({ GITHUB_TOKEN: 'srv-tok', CACHE_API_RESPONSES: 'true' })
+    )
+    assert.equal(res.headers.get('x-proxy-cache'), 'MISS')
+    await Promise.all(waited)
+    assert.equal(cache.store.size, 1)
+  })
+
+  test('缓存判定：访客自带 token（FORWARD_AUTHORIZATION_API=true）仍然跳过缓存', async () => {
+    routes.push([
+      'https://api.github.com/',
+      () => new Response('{}', { status: 200, headers: { 'content-length': '2' } }),
+    ])
+    const res = await run(
+      get('https://api.github.com/repos/cli/cli', { headers: { authorization: 'Bearer visitor' } }),
+      env({ FORWARD_AUTHORIZATION_API: 'true', CACHE_API_RESPONSES: 'true' })
+    )
+    assert.equal(res.headers.get('x-proxy-cache'), 'BYPASS')
+    await Promise.all(waited)
+    assert.equal(cache.store.size, 0)
+  })
+})
+
 // ------------------------------------------------------------------ 重定向
 
 describe('重定向跟随', () => {

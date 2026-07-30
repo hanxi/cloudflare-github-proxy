@@ -169,6 +169,13 @@ function readConfig(env = {}) {
   return {
     allowedRepos: parseRepoPatterns(env.ALLOWED_REPOS),
     forwardAuthorization: parseBool(env.FORWARD_AUTHORIZATION, false),
+    // 只作用于 api.github.com，不受 FORWARD_AUTHORIZATION 影响：私有仓库场景下
+    // 访客/下游服务（如 mimusic）需要用自己的 PAT 调 GitHub REST API，
+    // github.com/raw/codeload 这些高频匿名路径完全不受此开关影响。
+    forwardAuthorizationApi: parseBool(env.FORWARD_AUTHORIZATION_API, false),
+    // 运营者自己的 PAT，用于给 api.github.com 的匿名请求兜底提额度
+    // （60/小时 -> 5000/小时）。只在访客没有自带 authorization 时才会用上。
+    githubToken: env.GITHUB_TOKEN || '',
     allowApiNonRepo: parseBool(env.ALLOW_API_NON_REPO, false),
     allowUserAttachments: parseBool(env.ALLOW_USER_ATTACHMENTS, true),
     cacheEnabled: parseBool(env.CACHE_ENABLED, true),
@@ -573,11 +580,19 @@ function checkAccess(target, cfg) {
   return null
 }
 
-function buildUpstreamHeaders(request, cfg) {
+function buildUpstreamHeaders(request, cfg, target) {
   const headers = new Headers(request.headers)
   for (const k of STRIP_REQUEST_HEADERS) headers.delete(k)
 
-  if (!cfg.forwardAuthorization) headers.delete('authorization')
+  const isApi = target.hostname === 'api.github.com'
+  const forwardAuth = cfg.forwardAuthorization || (isApi && cfg.forwardAuthorizationApi)
+  if (!forwardAuth) headers.delete('authorization')
+
+  // 访客没带（或没被放行转发）时，用运营者自己的 token 兜底提额度；
+  // 只对 api.github.com 生效，且绝不覆盖访客自己的凭据。
+  if (!headers.has('authorization') && cfg.githubToken && isApi) {
+    headers.set('authorization', `Bearer ${cfg.githubToken}`)
+  }
 
   // 绝对不能删：api.github.com 缺 UA 直接 403，git 智能 HTTP 也依赖它
   if (!headers.has('user-agent')) headers.set('user-agent', DEFAULT_UA)
@@ -609,11 +624,18 @@ async function handleProxy(request, cfg, ctx) {
     return res
   }
 
-  const upstreamHeaders = buildUpstreamHeaders(request, cfg)
+  const upstreamHeaders = buildUpstreamHeaders(request, cfg, target)
   const hasBody = !(method === 'GET' || method === 'HEAD')
 
-  // 带凭据的请求绝不能进公共缓存 —— 私有内容会落到公共 key 上跨用户泄露
-  const hasCredentials = upstreamHeaders.has('authorization') || upstreamHeaders.has('cookie')
+  // 带凭据的请求绝不能进公共缓存 —— 私有内容会落到公共 key 上跨用户泄露。
+  // 只看「访客自己的凭据是否被放行转发」，不看最终请求头里有没有 authorization —
+  // 否则运营者自己注入的 GITHUB_TOKEN（对所有人返回同一份公共数据，本该可缓存）
+  // 会被误判成"带凭据"，白白关掉 CACHE_API_RESPONSES。
+  const isApi = target.hostname === 'api.github.com'
+  const visitorForwardedAuth =
+    (cfg.forwardAuthorization || (isApi && cfg.forwardAuthorizationApi)) &&
+    request.headers.has('authorization')
+  const hasCredentials = visitorForwardedAuth || upstreamHeaders.has('cookie')
   const cacheable =
     cfg.cacheEnabled && method === 'GET' && !hasCredentials && isCacheableTarget(target, cfg)
 

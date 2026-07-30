@@ -2,18 +2,32 @@ name = "cloudflare-github-proxy"
 main = "src/index.js"
 compatibility_date = "2024-12-13"
 
-# 注意：[vars] 是明文写在仓库里的。以后若要放 GitHub PAT，
-# 必须用 `wrangler secret put GITHUB_TOKEN`，不能写在这里。
+# 注意：[vars] 是明文写在仓库里的。GITHUB_TOKEN 必须用
+# `wrangler secret put GITHUB_TOKEN`，不能写在这里。
 [vars]
 # 仓库白名单：逗号分隔，支持 owner/* 和 * 通配，大小写不敏感。
 # 留空 = 允许全部仓库。例："hanxi/*, cli/cli"
 ALLOWED_REPOS = "birdstudy-nj/*, charce526/*, deerwan/*, fanliu-yi/*, fly818/*, hanxi/*, Lirenjun11/*, mimusic-org/*, moonbai/*, NeoHeee/*, snakeJohn/*, songloft-org/*"
 
-# 是否把访客的 Authorization 头转发给 GitHub。默认关闭：
+# 是否把访客的 Authorization 头转发给 GitHub（github.com/raw/codeload/api 全部主机）。
+# 默认关闭：
 #   1. 一个公开代理转发凭据 = 现成的钓鱼收割器；
 #   2. release 会 302 到 Azure 签名 URL，多带一个 Authorization 会直接 400。
-# 私有仓库 clone / 提高 API 速率限制才需要开，开启前先读 README 的安全说明。
+# 私有仓库 clone 才需要开，开启前先读 README 的安全说明。
+# 只想给 api.github.com 提额度 / 访问私有仓库 API，用下面两个更收敛的开关即可，
+# 不需要打开这个全局开关。
 FORWARD_AUTHORIZATION = "false"
+
+# 是否把访客的 Authorization 头转发给 api.github.com（只影响这一个主机，
+# 不受 FORWARD_AUTHORIZATION 影响）。用于下游服务（如需要访问私有仓库 API 的
+# 客户端）自带 PAT 调 GitHub REST API 的场景。默认关闭。
+FORWARD_AUTHORIZATION_API = "false"
+
+# 运营者自己的 GitHub PAT，仅用于给 api.github.com 的匿名请求兜底提额度
+# （未认证 60 次/小时 -> 认证后 5000 次/小时）。只在访客没有自带
+# Authorization（或 FORWARD_AUTHORIZATION_API 未开）时才会用上，不影响
+# github.com/raw/codeload。必须用 `wrangler secret put GITHUB_TOKEN` 配置，
+# 不能写进这里的 [vars]。
 
 # 是否允许 api.github.com 上不绑定仓库的路径（/users/x、/search 等）。
 # 默认关闭，否则白名单会被 /search/code 之类的路径整体绕过。
