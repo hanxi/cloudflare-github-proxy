@@ -1,0 +1,20 @@
+name: Sync ALLOWED_REPOS
+
+on:
+  schedule:
+    # 每天 UTC 08:00（北京时间 16:00）同步一次
+    - cron: '0 8 * * *'
+  workflow_dispatch: # 支持手动触发
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sync allowed repos to Cloudflare
+        run: ./scripts/sync-allowed-repos.sh
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_WORKER_NAME: cloudflare-github-proxy
