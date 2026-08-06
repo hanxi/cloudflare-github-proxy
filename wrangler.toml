@@ -41,7 +41,7 @@ ALLOW_API_NON_REPO = "false"
 ALLOW_USER_ATTACHMENTS = "true"
 
 # 边缘缓存
-CACHE_ENABLED = "true"
+CACHE_ENABLED = "false"
 # 超过此大小的响应跳过缓存。50 MiB 是三个硬限制叠加后的取值：
 # Worker 内存 128 MB（clone() 出来的两条流里慢的那支会被缓冲）、
 # waitUntil 只能延长 30 秒、免费版 Cache API 调用与 subrequest 共享 50/请求配额。
